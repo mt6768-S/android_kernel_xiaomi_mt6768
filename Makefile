@@ -762,8 +762,12 @@ ifdef CONFIG_POLLY_CLANG
 KBUILD_CFLAGS	+= -fplugin=LLVMPolly.so \
 		   -mllvm -polly \
 		   -mllvm -polly-ast-use-context \
+		   -mllvm -polly-enable-simplify \
 		   -mllvm -polly-invariant-load-hoisting \
-		   -mllvm -polly-loopfusion-greedy \
+		   -mllvm -polly-isl-arg=--no-schedule-serialize-sccs \
+		   -mllvm -polly-position=before-vectorizer \
+		   -mllvm -polly-reschedule=1 \
+		   -mllvm -polly-run-dce \
 		   -mllvm -polly-run-inliner \
 		   -mllvm -polly-vectorizer=stripmine
 # Polly may optimise loops with dead paths beyound what the linker
