@@ -946,6 +946,9 @@ endif
 # Enable hot cold split optimization
 KBUILD_CFLAGS += -mllvm -hot-cold-split=true
 
+# Enable MLGO for register allocation
+KBUILD_LDFLAGS += $(call cc-option,-mllvm -regalloc-enable-advisor=release)
+
 # arch Makefile may override CC so keep this after arch Makefile is included
 NOSTDINC_FLAGS += -nostdinc -isystem $(shell $(CC) -print-file-name=include)
 
