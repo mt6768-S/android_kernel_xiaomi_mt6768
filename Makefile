@@ -949,6 +949,9 @@ KBUILD_CFLAGS += -mllvm -hot-cold-split=true
 # Enable MLGO for register allocation
 KBUILD_LDFLAGS += $(call cc-option,-mllvm -regalloc-enable-advisor=release)
 
+# Ext-TSP Block Placement
+KBUILD_CFLAGS += $(call cc-option,-mllvm -enable-ext-tsp-block-placement=1)
+
 # arch Makefile may override CC so keep this after arch Makefile is included
 NOSTDINC_FLAGS += -nostdinc -isystem $(shell $(CC) -print-file-name=include)
 
