@@ -8999,6 +8999,8 @@ static long ISP_ioctl(struct file *pFile, unsigned int Cmd, unsigned long Param)
 		}
 		LOG_NOTICE("ISP_SET_SEC_ENABLE sec_on = %d\n", sec_on);
 		break;
+	/* HAL without TRANSFOR_CCU_REG numbers VIR_CQCNT one lower */
+	case _IOWR(ISP_MAGIC, ISP_CMD_SET_SEC_ENABLE, unsigned int):
 	case ISP_SET_VIR_CQCNT:
 		spin_lock((spinlock_t *)(&virtual_cqcnt_lock));
 		if (copy_from_user(&g_virtual_cq_cnt, (void *)Param,
