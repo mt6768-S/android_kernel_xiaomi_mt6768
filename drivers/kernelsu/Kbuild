@@ -98,9 +98,9 @@ KSU_VERSION := $(KSU_VERSION_FALLBACK)
 endif
 
 # Vendored copy of the v3.4.0-legacy tag without .git: pin what the
-# commit count would give (3005 + 30000 + 289 = 33294, the v3.4.0
+# commit count would give (3038 + 30000 + 289 = 33327, legacy e5f5ec99 = v3.4.0-legacy-33
 # manager versionCode).
-KSU_VERSION_OVERRIDE ?= 33294
+KSU_VERSION_OVERRIDE ?= 33327
 KSU_VERSION_TAG_OVERRIDE ?= v3.4.0-legacy
 
 # Allow integrators to pin the reported version (e.g. when backporting
