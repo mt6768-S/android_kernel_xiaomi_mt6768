@@ -3469,7 +3469,7 @@ struct mtk_power_gate {
 	}
 
 /* FIXME: all values needed to be verified */
-struct mtk_power_gate scp_clks[] __initdata = {
+static const struct mtk_power_gate scp_clks[] = {
 	PGATE2(SCP_SYS_MD1, pg_md1, NULL, NULL, NULL, SYS_MD1),
 	PGATE2(SCP_SYS_CONN, pg_conn, NULL, NULL, NULL, SYS_CONN),
 	PGATE2(SCP_SYS_DPY, pg_dpy, NULL, NULL, NULL, SYS_DPY),
@@ -3508,7 +3508,7 @@ static int  init_clk_scpsys(struct platform_device *pdev, struct clk_onecell_dat
 	syss[SYS_VDEC].ctl_addr = VDE_PWR_CON;
 
 	for (i = 0; i < ARRAY_SIZE(scp_clks); i++) {
-		struct mtk_power_gate *pg = &scp_clks[i];
+		const struct mtk_power_gate *pg = &scp_clks[i];
 
 		if (mtk_is_mtcmos_enable())
 			clk = mt_clk_register_power_gate(pg->name,
