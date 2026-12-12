@@ -2181,6 +2181,16 @@ static void charger_check_status(struct charger_manager *info)
 
 	if (info->cmd_discharging)
 		charging = false;
+	if (info->full_cap_limit < 100) {
+		int uisoc = battery_get_uisoc();
+
+		if (uisoc >= info->full_cap_limit)
+			info->full_cap_hold = true;
+		else if (uisoc <= info->full_cap_limit - 2)
+			info->full_cap_hold = false;
+		if (info->full_cap_hold)
+			charging = false;
+	}
 	if (info->safety_timeout)
 		charging = false;
 	if (info->vbusov_stat)
@@ -2351,6 +2361,49 @@ static void hvdcp_vbus_check(struct charger_manager *info)
 	// }
 }
 
+/*
+ * One UI "Protect battery" writes a charge limit to
+ * /sys/class/power_supply/battery/batt_full_capacity, e.g. "85" or
+ * "85 HIGHSOC". The first number is the limit; 100 turns it off.
+ */
+static ssize_t batt_full_capacity_show(struct device *dev,
+	struct device_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", pinfo ? pinfo->full_cap_limit : 100);
+}
+
+static ssize_t batt_full_capacity_store(struct device *dev,
+	struct device_attribute *attr, const char *buf, size_t count)
+{
+	int val;
+
+	if (!pinfo || sscanf(buf, "%d", &val) != 1)
+		return -EINVAL;
+	if (val < 50 || val > 100)
+		return -EINVAL;
+	pinfo->full_cap_limit = val;
+	if (val == 100)
+		pinfo->full_cap_hold = false;
+	_wake_up_charger(pinfo);
+	return count;
+}
+
+static DEVICE_ATTR_RW(batt_full_capacity);
+
+static void mtk_charger_full_cap_node(struct charger_manager *info)
+{
+	struct power_supply *psy;
+
+	if (info->full_cap_node)
+		return;
+	psy = power_supply_get_by_name("battery");
+	if (!psy)
+		return;
+	if (!device_create_file(&psy->dev, &dev_attr_batt_full_capacity))
+		info->full_cap_node = true;
+	power_supply_put(psy);
+}
+
 static int charger_routine_thread(void *arg)
 {
 	struct charger_manager *info = arg;
@@ -2374,6 +2427,7 @@ static int charger_routine_thread(void *arg)
 		spin_unlock_irqrestore(&info->slock, flags);
 
 		info->charger_thread_timeout = false;
+		mtk_charger_full_cap_node(info);
 		bat_current = battery_get_bat_current();
 		chg_current = pmic_get_charging_current();
 		hvdcp_vbus_check(info);
@@ -4428,6 +4482,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	if (!info)
 		return -ENOMEM;
 	pinfo = info;
+	info->full_cap_limit = 100;
 
 	platform_set_drvdata(pdev, info);
 	info->pdev = pdev;
