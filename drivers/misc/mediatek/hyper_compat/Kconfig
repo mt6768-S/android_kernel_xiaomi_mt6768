@@ -1,0 +1,8 @@
+config SEC_HYPER_COMPAT
+	bool "Samsung HyPer HAL compatibility nodes"
+	depends on CPU_FREQ && INPUT
+	help
+	  Provide the sysfs/procfs nodes that One UI's HyPer HAL writes on
+	  Samsung kernels (cpufreq limits, GPU clocks, input booster,
+	  task_turbo, kswapd cpumask) and map them onto cpufreq policy
+	  limits, Mali devfreq limits and per-task uclamp.
