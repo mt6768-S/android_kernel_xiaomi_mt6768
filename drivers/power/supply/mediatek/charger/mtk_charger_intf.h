@@ -370,6 +370,10 @@ struct charger_manager {
 	bool enable_dynamic_cv;
 
 	bool cmd_discharging;
+	/* One UI battery protection: stop at this UI SoC (100 = off) */
+	int full_cap_limit;
+	bool full_cap_hold;
+	bool full_cap_node;
 	bool safety_timeout;
 	bool vbusov_stat;
 
