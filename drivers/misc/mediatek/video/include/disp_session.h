@@ -540,7 +540,12 @@ struct dynamic_fps_levels {
 };
 
 /*DynFPS start*/
+/* part of the HWC ioctl ABI: the fire vendor is built with 4 */
+#ifdef CONFIG_TARGET_PRODUCT_FIRE
+#define MULTI_CONFIG_NUM 4
+#else
 #define MULTI_CONFIG_NUM 2
+#endif
 struct dyn_config_info {
 	unsigned int vsyncFPS;
 	unsigned int vact_timing_fps;/*active timing fps*/
