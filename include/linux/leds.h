@@ -47,6 +47,9 @@ struct led_classdev {
 	const char		*name;
 	enum led_brightness	 brightness;
 	enum led_brightness	 max_brightness;
+#ifdef CONFIG_TARGET_PRODUCT_FIRE
+	unsigned int		 brightness_clone;
+#endif
 	int			 flags;
 
 	/* Lower 16 bits reflect status */

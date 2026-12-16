@@ -82,6 +82,40 @@ static ssize_t max_brightness_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(max_brightness);
 
+#ifdef CONFIG_TARGET_PRODUCT_FIRE
+/*
+ * The fire lights HAL mirrors every backlight level to this node and reports
+ * an error if the write fails. Userspace only: it does not touch the hardware.
+ */
+static ssize_t brightness_clone_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct led_classdev *led_cdev = dev_get_drvdata(dev);
+
+	return sprintf(buf, "%u\n", READ_ONCE(led_cdev->brightness_clone));
+}
+
+static ssize_t brightness_clone_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	struct led_classdev *led_cdev = dev_get_drvdata(dev);
+	char *envp[] = { "SOURCE=sysfs", NULL };
+	unsigned int state;
+	int ret;
+
+	ret = kstrtouint(buf, 10, &state);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(led_cdev->brightness_clone, state);
+	kobject_uevent_env(&dev->kobj, KOBJ_CHANGE, envp);
+	sysfs_notify(&dev->kobj, NULL, "brightness_clone");
+
+	return size;
+}
+static DEVICE_ATTR_RW(brightness_clone);
+#endif
+
 #ifdef CONFIG_LEDS_TRIGGERS
 static DEVICE_ATTR(trigger, 0644, led_trigger_show, led_trigger_store);
 static struct attribute *led_trigger_attrs[] = {
@@ -96,6 +130,9 @@ static const struct attribute_group led_trigger_group = {
 static struct attribute *led_class_attrs[] = {
 	&dev_attr_brightness.attr,
 	&dev_attr_max_brightness.attr,
+#ifdef CONFIG_TARGET_PRODUCT_FIRE
+	&dev_attr_brightness_clone.attr,
+#endif
 	NULL,
 };
 
