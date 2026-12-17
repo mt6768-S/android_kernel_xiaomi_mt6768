@@ -6961,8 +6961,8 @@ int ddp_dsi_build_cmdq(enum DISP_MODULE_ENUM module,
 		DSI_send_cmd_cmd(cmdq_trigger_handle, DISP_MODULE_DSI0, 1, 0x79, 0x00, 7,
 				stopdsi, 1);
 		if (mtk_bdg_rx_mode_switch && cmdq_trigger_handle)
-			cmdq_pkt_sleep(((struct cmdqRecStruct *)cmdq_trigger_handle)->pkt,
-				CMDQ_US_TO_TICK(80), CMDQ_GPR_R12);
+			cmdq_pkt_sleep_by_poll(((struct cmdqRecStruct *)cmdq_trigger_handle)->pkt,
+				CMDQ_US_TO_TICK(80));
 		DSI_send_cmd_cmd(cmdq_trigger_handle, DISP_MODULE_DSI0, 1, 0x79, 0x10, 7,
 				reset1, 1);
 		DSI_send_cmd_cmd(cmdq_trigger_handle, DISP_MODULE_DSI0, 1, 0x79, 0x10, 7,
