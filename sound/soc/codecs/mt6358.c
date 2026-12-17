@@ -3,7 +3,6 @@
 // mt6358.c  --  mt6358 ALSA SoC audio codec driver
 //
 // Copyright (c) 2018 MediaTek Inc.
-// Copyright (C) 2021 XiaoMi, Inc.
 // Author: KaiChieh Chuang <kaichieh.chuang@mediatek.com>
 
 #include <linux/platform_device.h>
@@ -29,6 +28,8 @@
 #include <mach/mtk_pmic.h>
 #include <mt-plat/mtk_auxadc_intf.h>
 
+#include <sound/jack.h>
+
 #ifndef CONFIG_MTK_PMIC_WRAP	/* y: use regmap, else use legacy api */
 #ifdef CONFIG_MTK_PMIC_WRAP_HAL	/* y: legacy api is defined */
 #include <mach/mtk_pmic_wrap.h>
@@ -40,6 +41,10 @@
 #endif
 
 #include "mt6358.h"
+
+#ifdef CONFIG_SND_JACK_INPUT_DEV_RUBY
+#define USB_3_5_UNSUPPORT 1
+#endif
 
 enum {
 	AUDIO_ANALOG_VOLUME_HSOUTL,
@@ -79,7 +84,6 @@ enum {
 	SUPPLY_SEQ_CLK_BUF,
 	SUPPLY_SEQ_AUD_GLB,
 	SUPPLY_SEQ_CLKSQ,
-	SUPPLY_SEQ_ADC_SUPPLY,
 	SUPPLY_SEQ_AUD_VOW,
 	SUPPLY_SEQ_VOW_CLK,
 	SUPPLY_SEQ_VOW_LDO,
@@ -88,8 +92,9 @@ enum {
 	SUPPLY_SEQ_AUD_TOP,
 	SUPPLY_SEQ_AUD_TOP_LAST,
 	SUPPLY_SEQ_AFE,
-	/* capture */
 	SUPPLY_SEQ_MIC_BIAS,
+	/* capture */
+	SUPPLY_SEQ_ADC_SUPPLY,
 };
 
 enum {
@@ -184,6 +189,10 @@ struct mt6358_priv {
 	/* vow dmic low power mode, 1: enable, 0: disable */
 	int vow_dmic_lp;
 };
+
+#ifdef USB_3_5_UNSUPPORT
+extern struct snd_soc_jack g_usb_3_5_jack;
+#endif
 
 /* static function declaration */
 static int mt6358_print_register(struct mt6358_priv *priv)
@@ -1494,7 +1503,7 @@ static int mt_aif_in_event(struct snd_soc_dapm_widget *w,
 		/* sdm audio fifo clock power on */
 		regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON2, 0x0006);
 		/* scrambler clock on enable, invert left channel */
-		regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON0, 0xcba1);
+		regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON0, 0xCBA1);
 		/* sdm power on */
 		regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON2, 0x0003);
 		/* sdm fifo enable */
@@ -1503,7 +1512,7 @@ static int mt_aif_in_event(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_POST_PMD:
 		/* DL scrambler disabling sequence */
 		regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON2, 0x0000);
-		regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON0, 0xcba0);
+		regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON0, 0xCFA0);
 
 		playback_gpio_reset(priv);
 		break;
@@ -1859,9 +1868,7 @@ static int mtk_hp_spk_enable(struct mt6358_priv *priv)
 				0xff, 0x0004);
 
 	/* Audio left headphone input multiplexor selection : LOL */
-#ifndef CONFIG_TARGET_PRODUCT_SELENE
 	set_hp_l_input_mux(priv, HP_INPUT_MUX_LOL);
-#endif
 
 	/* Disable headphone short-circuit protection */
 	regmap_update_bits(priv->regmap, MT6358_AUDDEC_ANA_CON0,
@@ -2006,21 +2013,7 @@ static int mtk_hp_spk_enable(struct mt6358_priv *priv)
 
 	/* Switch LOL MUX to audio DAC */
 	regmap_update_bits(priv->regmap, MT6358_AUDDEC_ANA_CON7,
-#ifndef CONFIG_TARGET_PRODUCT_SELENE
 			0x3 << 2, 0x2 << 2);
-#else
-			0x3 << 2, 0x1 << 2);
-#endif
-
-#ifdef CONFIG_TARGET_PRODUCT_SELENE
-	/* Switch HS MUX to audio DAC */
-	regmap_update_bits(priv->regmap, MT6358_AUDDEC_ANA_CON6,
-			   0x009F, 0x009B);
-
-	//lch inverse
-	regmap_update_bits(priv->regmap, MT6358_AFUNC_AUD_CON0,
-		0x4000, 0x1<<10);
-#endif
 
 	/* Disable Pull-down HPL/R to AVSS28_AUD */
 	hp_pull_down(priv, false);
@@ -2140,8 +2133,6 @@ static int mtk_hp_dual_spk_enable(struct mt6358_priv *priv)
 {
 	unsigned int trim_setting = 0;
 	unsigned int reg_value = 0;
-	/* scrambler clock on enable, invert left channel */
-	regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON0, 0xcfa1);
 #ifdef ANALOG_HPTRIM
 	regmap_read(priv->regmap, MT6358_AUDDEC_ELR_0, &reg_value);
 	dev_info(priv->dev, "%s(), current AUDDEC_ELR_0 = 0x%x, mic_vinp_mv = %d\n",
@@ -2446,15 +2437,6 @@ static int mtk_hp_dual_spk_disable(struct mt6358_priv *priv)
 	/* Set HP CMFB gate rstb */
 	regmap_update_bits(priv->regmap, MT6358_AUDDEC_ANA_CON4,
 			0x1 << 6, 0x0);
-
-#ifdef CONFIG_TARGET_PRODUCT_SELENE
-	/* Power down HS driver */
-	regmap_update_bits(priv->regmap, MT6358_AUDDEC_ANA_CON6,
-			   RG_AUDHSPWRUP_VAUDP15_MASK_SFT |
-			   RG_AUDHSPWRUP_IBIAS_VAUDP15_MASK_SFT,
-			   0x0);
-#endif
-
 	/* disable Pull-down HPL/R to AVSS28_AUD */
 	hp_pull_down(priv, false);
 
@@ -2745,13 +2727,6 @@ static int mt_lo_event(struct snd_soc_dapm_widget *w,
 		regmap_update_bits(priv->regmap, MT6358_AUDDEC_ANA_CON7,
 				   0x3 << 2, 0x1 << 2);
 
-#ifdef CONFIG_TARGET_PRODUCT_SELENE
-	//lch inverse
-	regmap_update_bits(priv->regmap, MT6358_AFUNC_AUD_CON0,
-			   0x1 << CCI_LCH_INV_SFT,
-			   0x1 << CCI_LCH_INV_SFT);
-#endif
-
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
 		/* Switch LOL MUX to open */
@@ -2824,8 +2799,6 @@ static int mt_rcv_event(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
-		/* scrambler clock on enable, invert left channel */
-		regmap_write(priv->regmap, MT6358_AFUNC_AUD_CON0, 0xcfa1);
 		/* Reduce ESD resistance of AU_REFN */
 		regmap_write(priv->regmap, MT6358_AUDDEC_ANA_CON2, 0x4000);
 
@@ -3215,7 +3188,7 @@ static int mt6358_amic_enable(struct mt6358_priv *priv)
 		}
 		/* Enable MICBIAS0, MISBIAS0 = 1P9V */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON9,
-				   0xff, 0x21);
+				   0xff, 0x71);
 	}
 
 	/* mic bias 1 */
@@ -3226,7 +3199,7 @@ static int mt6358_amic_enable(struct mt6358_priv *priv)
 				     MT6358_AUDENC_ANA_CON10, 0x0161);
 		else
 			regmap_write(priv->regmap,
-				     MT6358_AUDENC_ANA_CON10, 0x0061);
+				     MT6358_AUDENC_ANA_CON10, 0x0071);
 	}
 
 	/* set mic pga gain */
@@ -3240,15 +3213,15 @@ static int mt6358_amic_enable(struct mt6358_priv *priv)
 	if (IS_DCC_BASE(mic_type)) {
 		/* Audio L/R preamplifier DCC precharge */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
-				   0xf8fd, 0x0004);
+				   0xf8ff, 0x0004);
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
-				   0xf8fd, 0x0004);
+				   0xf8ff, 0x0004);
 	} else {
 		/* reset reg */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
-				   0xf8fd, 0x0000);
+				   0xf8ff, 0x0000);
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
-				   0xf8fd, 0x0000);
+				   0xf8ff, 0x0000);
 	}
 
 	if (mux_pga_l != PGA_MUX_NONE) {
@@ -3262,6 +3235,14 @@ static int mt6358_amic_enable(struct mt6358_priv *priv)
 				   RG_AUDPREAMPLON_MASK_SFT,
 				   0x1 << RG_AUDPREAMPLON_SFT);
 
+		if (IS_DCC_BASE(mic_type)) {
+			/* L preamplifier DCCEN */
+			regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
+					   RG_AUDPREAMPLDCCEN_MASK_SFT,
+					   0x1 << RG_AUDPREAMPLDCCEN_SFT);
+		}
+
+		usleep_range(1000, 1050);
 		/* L ADC input sel : L PGA. Enable audio L ADC */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
 				   RG_AUDADCLINPUTSEL_MASK_SFT,
@@ -3283,6 +3264,13 @@ static int mt6358_amic_enable(struct mt6358_priv *priv)
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
 				   RG_AUDPREAMPRON_MASK_SFT,
 				   0x1 << RG_AUDPREAMPRON_SFT);
+		usleep_range(1000, 1050);
+		if (IS_DCC_BASE(mic_type)) {
+			/* R preamplifier DCCEN */
+			regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
+					   RG_AUDPREAMPRDCCEN_MASK_SFT,
+					   0x1 << RG_AUDPREAMPRDCCEN_SFT);
+		}
 
 		/* R ADC input sel : R PGA. Enable audio R ADC */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
@@ -3308,14 +3296,12 @@ static int mt6358_amic_enable(struct mt6358_priv *priv)
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON3,
 				   0x1 << 12, 0x0);
 	}
-
-	usleep_range(500, 520);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON12, &reg_value);
 	rc_1 = reg_value & 0x1f;
 	rc_2 = (reg_value >> 8 ) & 0x1f;
 	dev_dbg(priv->dev, "%s(), MT6358_AUDENC_CON12(rc2, rc1) = 0x%x(0x%x, 0x%x)\n",
 		__func__, reg_value, rc_2, rc_1);
-	if ((rc_2 == 0) || (rc_1 == 0) || (rc_1 == 0x1f) || (rc_2 == 0x1f)) {
+	if ((rc_2 == 0) || (rc_1 == 0)) {
 		/* Disable audio L ADC */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
 				   RG_AUDADCLPWRUP_MASK_SFT,
@@ -3333,7 +3319,6 @@ static int mt6358_amic_enable(struct mt6358_priv *priv)
 				   RG_AUDADCRPWRUP_MASK_SFT,
 				   0x1 << RG_AUDADCRPWRUP_SFT);
 	}
-	usleep_range(500, 520);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON12, &reg_value);
 	dev_dbg(priv->dev, "%s(), final: MT6358_AUDENC_CON12 = 0x%x\n",
 		__func__, reg_value);
@@ -3371,9 +3356,12 @@ static void mt6358_amic_disable(struct mt6358_priv *priv)
 	/* L ADC input sel : off, disable L ADC */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
 			   0xf000, 0x0000);
+	/* L preamplifier DCCEN */
+	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
+			   0x1 << 1, 0x0);
 	/* L preamplifier input sel : off, L PGA 0 dB gain */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
-			   0x0ff9, 0x0000);
+			   0xfffb, 0x0000);
 
 	/* disable L preamplifier DCC precharge */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
@@ -3382,9 +3370,12 @@ static void mt6358_amic_disable(struct mt6358_priv *priv)
 	/* R ADC input sel : off, disable R ADC */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
 			   0xf000, 0x0000);
+	/* R preamplifier DCCEN */
+	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
+			   0x1 << 1, 0x0);
 	/* R preamplifier input sel : off, R PGA 0 dB gain */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
-			   0x0ff9, 0x0000);
+			   0x0ffb, 0x0000);
 
 	/* disable R preamplifier DCC precharge */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
@@ -3535,14 +3526,6 @@ static int mt6358_vow_amic_enable(struct mt6358_priv *priv)
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON9,
 				   0xff, 0x25);
 	}
-	/* Enable audio uplink LPW mode */
-	/* Enable Audio ADC 1st Stage LPW */
-	/* Enable Audio ADC 2nd & 3rd LPW */
-	/* Enable Audio ADC flash Audio ADC flash */
-	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON2,
-			   0xC31F, 0xC31F);
-	dev_info(priv->dev, "%s(), mt_vow_aud_lpw_enable 0xC31F\n",
-		 __func__);
 	/* set mic pga gain : Audio L PGA 24 dB gain*/
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
 			   RG_AUDPREAMPLGAIN_MASK_SFT,
@@ -3551,11 +3534,11 @@ static int mt6358_vow_amic_enable(struct mt6358_priv *priv)
 	if (IS_DCC_BASE(mic_type)) {
 		/* Audio L preamplifier DCC precharge */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
-				   0xf8fd, 0x0004);
+				   0xf8ff, 0x0004);
 	} else {
 		/* reset reg */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
-				   0xf8fd, 0x0000);
+				   0xf8ff, 0x0000);
 
 	}
 	if (mux_pga_l != PGA_MUX_NONE) {
@@ -3568,6 +3551,13 @@ static int mt6358_vow_amic_enable(struct mt6358_priv *priv)
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
 				   RG_AUDPREAMPLON_MASK_SFT,
 				   0x1 << RG_AUDPREAMPLON_SFT);
+
+		if (IS_DCC_BASE(mic_type)) {
+			/* L preamplifier DCCEN */
+			regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
+					   RG_AUDPREAMPLDCCEN_MASK_SFT,
+					   0x1 << RG_AUDPREAMPLDCCEN_SFT);
+		}
 
 		/* L ADC input sel : L PGA. Enable audio L ADC */
 		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
@@ -3588,6 +3578,14 @@ static int mt6358_vow_amic_enable(struct mt6358_priv *priv)
 				   0x1 << 12, 0x0);
 	}
 	usleep_range(1000, 1200);
+	/* Enable audio uplink LPW mode */
+	/* Enable Audio ADC 1st Stage LPW */
+	/* Enable Audio ADC 2nd & 3rd LPW */
+	/* Enable Audio ADC flash Audio ADC flash */
+	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON2,
+			   0x0039, 0x0039);
+	dev_info(priv->dev, "%s(), mt_vow_aud_lpw_enable 0x39\n",
+		 __func__);
 	return 0;
 }
 
@@ -3603,15 +3601,18 @@ static int mt6358_vow_amic_disable(struct mt6358_priv *priv)
 	/* Disable Audio ADC 2nd & 3rd LPW */
 	/* Disable Audio ADC flash Audio ADC flash */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON2,
-			   0xC31F, 0x0000);
+			   0x0039, 0x0000);
 	dev_info(priv->dev, "%s(), mt_vow_aud_lpw_disable 0x0\n",
 		 __func__);
 	/* L ADC input sel : off, disable L ADC */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
 			   0xf000, 0x0000);
+	/* L preamplifier DCCEN */
+	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
+			   0x1 << 1, 0x0);
 	/* L preamplifier input sel : off, L PGA 0 dB gain */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
-			   0x0ff9, 0x0000);
+			   0xfffb, 0x0000);
 
 	/* disable L preamplifier DCC precharge */
 	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
@@ -4080,7 +4081,6 @@ static const struct snd_soc_dapm_widget mt6358_dapm_widgets[] = {
 	SND_SOC_DAPM_INPUT("AIN2"),
 
 	SND_SOC_DAPM_INPUT("AIN0_DMIC"),
-	SND_SOC_DAPM_INPUT("AIN2_DMIC"),
 	SND_SOC_DAPM_INPUT("AIN3_DMIC"),
 
 	/* DC trim : trigger dc trim flow because set the reg when init_reg */
@@ -4114,11 +4114,6 @@ static const struct snd_soc_dapm_route mt6358_dapm_routes[] = {
 	{"AIF1TX", NULL, "AFE_ON"},
 
 	{"AIF Out Mux", NULL, "Mic Type Mux"},
-	{"Mic Type Mux", "ACC", "MIC_BIAS"},
-	{"Mic Type Mux", "DMIC", "MIC_BIAS"},
-	{"Mic Type Mux", "DCC", "MIC_BIAS"},
-	{"Mic Type Mux", "DCC_ECM_DIFF", "MIC_BIAS"},
-	{"Mic Type Mux", "DCC_ECM_SINGLE", "MIC_BIAS"},
 	{"AIF Out Mux", NULL, "AIN0_DMIC"},
 	{"AIF Out Mux", NULL, "AIN2_DMIC"},
 	{"AIF Out Mux", NULL, "ADC L"},
@@ -6382,20 +6377,6 @@ static void get_hp_trim_offset(struct mt6358_priv *priv, bool force)
 		 dc_trim->hp_offset[CH_L], dc_trim->hp_offset[CH_R]);
 }
 
-static void mic_type_default_init(struct mt6358_priv *priv)
-{
-	if (IS_DCC_BASE(priv->mux_select[MUX_MIC_TYPE])) {
-		/* L preamplifier DCCEN */
-		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON0,
-					RG_AUDPREAMPLDCCEN_MASK_SFT,
-					0x1 << RG_AUDPREAMPLDCCEN_SFT);
-		/* R preamplifier DCCEN */
-		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON1,
-					RG_AUDPREAMPRDCCEN_MASK_SFT,
-					0x1 << RG_AUDPREAMPRDCCEN_SFT);
-	}
-}
-
 static int dc_trim_thread(void *arg)
 {
 	struct mt6358_priv *priv = arg;
@@ -7149,16 +7130,11 @@ static int mt6358_codec_init_reg(struct mt6358_priv *priv)
 			   0x1 << RG_EINTCOMPVTH_SFT);
 
 	/* gpio miso driving set to 4mA */
-	/* regmap_write(priv->regmap, MT6358_DRV_CON3, 0x8888);*/
-	/* gpio miso driving set to 8mA */
-	regmap_write(priv->regmap, MT6358_DRV_CON3, 0xaaaa);
+	regmap_write(priv->regmap, MT6358_DRV_CON3, 0x8888);
 
 	/* set gpio */
 	playback_gpio_reset(priv);
 	capture_gpio_reset(priv);
-
-	/* mic type setting */
-	mic_type_default_init(priv);
 
 	/* disable clk buf */
 	regmap_update_bits(priv->regmap, MT6358_DCXO_CW14,
@@ -7237,10 +7213,20 @@ static int get_hp_current_calibrate_val(struct mt6358_priv *priv)
 	return value;
 }
 
+#ifdef CONFIG_SND_SOC_AW87XXX
+extern int aw87xxx_add_codec_controls(void *codec);
+#endif
+
 static int mt6358_codec_probe(struct snd_soc_component *cmpnt)
 {
 	struct mt6358_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+#ifdef CONFIG_SND_SOC_AW87XXX
+	int err = 0;
+#endif
 
+#ifdef USB_3_5_UNSUPPORT
+	int status = 0;
+#endif
 	snd_soc_component_init_regmap(cmpnt, priv->regmap);
 
 	/* add codec controls */
@@ -7256,6 +7242,13 @@ static int mt6358_codec_probe(struct snd_soc_component *cmpnt)
 	snd_soc_add_component_controls(cmpnt,
 				       mt6358_snd_vow_controls,
 				       ARRAY_SIZE(mt6358_snd_vow_controls));
+#ifdef CONFIG_SND_SOC_AW87XXX
+	err = aw87xxx_add_codec_controls((void *)cmpnt);
+	if (err < 0) {
+		pr_err("%s: add_codec_controls failed, err %d\n", __func__, err);
+		return err;
+	};
+#endif
 
 	mt6358_codec_init_reg(priv);
 
@@ -7267,6 +7260,15 @@ static int mt6358_codec_probe(struct snd_soc_component *cmpnt)
 	priv->ana_gain[AUDIO_ANALOG_VOLUME_MICAMP2] = 3;
 
 	priv->hp_current_calibrate_val = get_hp_current_calibrate_val(priv);
+
+#ifdef USB_3_5_UNSUPPORT
+	pr_warn("%s: snd_soc_card_jack_new\n", __func__);
+	status = snd_soc_card_jack_new(cmpnt->card, "USB_3_5 Jack", (SND_JACK_VIDEOOUT | SND_JACK_HEADSET),
+                                   &g_usb_3_5_jack, NULL, 0);
+	if (status) {
+		pr_err("%s: Failed to create new jack USB_3_5 Jack\n", __func__);
+	}
+#endif
 
 	return 0;
 }
@@ -7418,646 +7420,563 @@ static ssize_t mt6358_debugfs_read(struct file *file, char __user *buf,
 
 	regmap_read(priv->regmap, MT6358_DRV_CON3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_DRV_CON3 = 0x%x\n", MT6358_DRV_CON3, value);
+		       "MT6358_DRV_CON3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_GPIO_DIR0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_GPIO_DIR0 = 0x%x\n", MT6358_GPIO_DIR0, value);
+		       "MT6358_GPIO_DIR0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_GPIO_MODE2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_GPIO_MODE2 = 0x%x\n", MT6358_GPIO_MODE2, value);
+		       "MT6358_GPIO_MODE2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_GPIO_MODE3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_GPIO_MODE3 = 0x%x\n", MT6358_GPIO_MODE3, value);
+		       "MT6358_GPIO_MODE3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_TOP_CKPDN_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_TOP_CKPDN_CON0 = 0x%x\n", MT6358_TOP_CKPDN_CON0, value);
+		       "MT6358_TOP_CKPDN_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_TOP_CKHWEN_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_TOP_CKHWEN_CON0 = 0x%x\n", MT6358_TOP_CKHWEN_CON0, value);
+		       "MT6358_TOP_CKHWEN_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_DCXO_CW13, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_DCXO_CW13 = 0x%x\n", MT6358_DCXO_CW13, value);
+		       "MT6358_DCXO_CW13 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_DCXO_CW14, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_DCXO_CW14 = 0x%x\n", MT6358_DCXO_CW14, value);
+		       "MT6358_DCXO_CW14 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUXADC_CON10, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUXADC_CON10 = 0x%x\n", MT6358_AUXADC_CON10, value);
+		       "MT6358_AUXADC_CON10 = 0x%x\n", value);
 
 	regmap_read(priv->regmap, MT6358_AUD_TOP_ID, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_ID = 0x%x\n", MT6358_AUD_TOP_ID, value);
+		       "MT6358_AUD_TOP_ID = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_REV0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_REV0 = 0x%x\n", MT6358_AUD_TOP_REV0, value);
+		       "MT6358_AUD_TOP_REV0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_DBI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_DBI = 0x%x\n", MT6358_AUD_TOP_DBI, value);
+		       "MT6358_AUD_TOP_DBI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_DXI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_DXI = 0x%x\n", MT6358_AUD_TOP_DXI, value);
+		       "MT6358_AUD_TOP_DXI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKPDN_TPM0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKPDN_TPM0 = 0x%x\n",
-		       MT6358_AUD_TOP_CKPDN_TPM0, value);
+		       "MT6358_AUD_TOP_CKPDN_TPM0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKPDN_TPM1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKPDN_TPM1 = 0x%x\n",
-		       MT6358_AUD_TOP_CKPDN_TPM1, value);
+		       "MT6358_AUD_TOP_CKPDN_TPM1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKPDN_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKPDN_CON0 = 0x%x\n",
-		       MT6358_AUD_TOP_CKPDN_CON0, value);
+		       "MT6358_AUD_TOP_CKPDN_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKPDN_CON0_SET, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKPDN_CON0_SET = 0x%x\n",
-		       MT6358_AUD_TOP_CKPDN_CON0_SET, value);
+		       "MT6358_AUD_TOP_CKPDN_CON0_SET = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKPDN_CON0_CLR, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKPDN_CON0_CLR = 0x%x\n",
-		       MT6358_AUD_TOP_CKPDN_CON0_CLR, value);
+		       "MT6358_AUD_TOP_CKPDN_CON0_CLR = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKSEL_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKSEL_CON0 = 0x%x\n",
-		       MT6358_AUD_TOP_CKSEL_CON0, value);
+		       "MT6358_AUD_TOP_CKSEL_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKSEL_CON0_SET, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKSEL_CON0_SET = 0x%x\n",
-		       MT6358_AUD_TOP_CKSEL_CON0_SET, value);
+		       "MT6358_AUD_TOP_CKSEL_CON0_SET = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKSEL_CON0_CLR, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKSEL_CON0_CLR = 0x%x\n",
-		       MT6358_AUD_TOP_CKSEL_CON0_CLR, value);
+		       "MT6358_AUD_TOP_CKSEL_CON0_CLR = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CKTST_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CKTST_CON0 = 0x%x\n",
-		       MT6358_AUD_TOP_CKTST_CON0, value);
+		       "MT6358_AUD_TOP_CKTST_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CLK_HWEN_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CLK_HWEN_CON0 = 0x%x\n",
-		       MT6358_AUD_TOP_CLK_HWEN_CON0, value);
+		       "MT6358_AUD_TOP_CLK_HWEN_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CLK_HWEN_CON0_SET, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CLK_HWEN_CON0_SET = 0x%x\n",
-		       MT6358_AUD_TOP_CLK_HWEN_CON0_SET, value);
+		       "MT6358_AUD_TOP_CLK_HWEN_CON0_SET = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_CLK_HWEN_CON0_CLR, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_CLK_HWEN_CON0_CLR = 0x%x\n",
-		       MT6358_AUD_TOP_CLK_HWEN_CON0_CLR, value);
+		       "MT6358_AUD_TOP_CLK_HWEN_CON0_CLR = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_RST_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_RST_CON0 = 0x%x\n", MT6358_AUD_TOP_RST_CON0, value);
+		       "MT6358_AUD_TOP_RST_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_RST_CON0_SET, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_RST_CON0_SET = 0x%x\n",
-		       MT6358_AUD_TOP_RST_CON0_SET, value);
+		       "MT6358_AUD_TOP_RST_CON0_SET = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_RST_CON0_CLR, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_RST_CON0_CLR = 0x%x\n",
-		       MT6358_AUD_TOP_RST_CON0_CLR, value);
+		       "MT6358_AUD_TOP_RST_CON0_CLR = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_RST_BANK_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_RST_BANK_CON0 = 0x%x\n",
-		       MT6358_AUD_TOP_RST_BANK_CON0, value);
+		       "MT6358_AUD_TOP_RST_BANK_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_CON0 = 0x%x\n", MT6358_AUD_TOP_INT_CON0, value);
+		       "MT6358_AUD_TOP_INT_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_CON0_SET, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_CON0_SET = 0x%x\n",
-		       MT6358_AUD_TOP_INT_CON0_SET, value);
+		       "MT6358_AUD_TOP_INT_CON0_SET = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_CON0_CLR, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_CON0_CLR = 0x%x\n",
-		       MT6358_AUD_TOP_INT_CON0_CLR, value);
+		       "MT6358_AUD_TOP_INT_CON0_CLR = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_MASK_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_MASK_CON0 = 0x%x\n",
-		       MT6358_AUD_TOP_INT_MASK_CON0, value);
+		       "MT6358_AUD_TOP_INT_MASK_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_MASK_CON0_SET, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_MASK_CON0_SET = 0x%x\n",
-		       MT6358_AUD_TOP_INT_MASK_CON0_SET, value);
+		       "MT6358_AUD_TOP_INT_MASK_CON0_SET = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_MASK_CON0_CLR, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_MASK_CON0_CLR = 0x%x\n",
-		       MT6358_AUD_TOP_INT_MASK_CON0_CLR, value);
+		       "MT6358_AUD_TOP_INT_MASK_CON0_CLR = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_STATUS0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_STATUS0 = 0x%x\n",
-		       MT6358_AUD_TOP_INT_STATUS0, value);
+		       "MT6358_AUD_TOP_INT_STATUS0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_RAW_STATUS0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_RAW_STATUS0 = 0x%x\n",
-		       MT6358_AUD_TOP_INT_RAW_STATUS0, value);
+		       "MT6358_AUD_TOP_INT_RAW_STATUS0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_INT_MISC_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_INT_MISC_CON0 = 0x%x\n",
-		       MT6358_AUD_TOP_INT_MISC_CON0, value);
+		       "MT6358_AUD_TOP_INT_MISC_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDNCP_CLKDIV_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDNCP_CLKDIV_CON0 = 0x%x\n",
-		       MT6358_AUDNCP_CLKDIV_CON0, value);
+		       "MT6358_AUDNCP_CLKDIV_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDNCP_CLKDIV_CON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDNCP_CLKDIV_CON1 = 0x%x\n",
-		       MT6358_AUDNCP_CLKDIV_CON1, value);
+		       "MT6358_AUDNCP_CLKDIV_CON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDNCP_CLKDIV_CON2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDNCP_CLKDIV_CON2 = 0x%x\n",
-		       MT6358_AUDNCP_CLKDIV_CON2, value);
+		       "MT6358_AUDNCP_CLKDIV_CON2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDNCP_CLKDIV_CON3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDNCP_CLKDIV_CON3 = 0x%x\n",
-		       MT6358_AUDNCP_CLKDIV_CON3, value);
+		       "MT6358_AUDNCP_CLKDIV_CON3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDNCP_CLKDIV_CON4, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDNCP_CLKDIV_CON4 = 0x%x\n",
-		       MT6358_AUDNCP_CLKDIV_CON4, value);
+		       "MT6358_AUDNCP_CLKDIV_CON4 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUD_TOP_MON_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUD_TOP_MON_CON0 = 0x%x\n", MT6358_AUD_TOP_MON_CON0, value);
+		       "MT6358_AUD_TOP_MON_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_DSN_ID, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_DSN_ID = 0x%x\n", MT6358_AUDIO_DIG_DSN_ID, value);
+		       "MT6358_AUDIO_DIG_DSN_ID = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_DSN_REV0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_DSN_REV0 = 0x%x\n",
-		       MT6358_AUDIO_DIG_DSN_REV0, value);
+		       "MT6358_AUDIO_DIG_DSN_REV0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_DSN_DBI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_DSN_DBI = 0x%x\n",
-		       MT6358_AUDIO_DIG_DSN_DBI, value);
+		       "MT6358_AUDIO_DIG_DSN_DBI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_DSN_DXI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_DSN_DXI = 0x%x\n",
-		       MT6358_AUDIO_DIG_DSN_DXI, value);
+		       "MT6358_AUDIO_DIG_DSN_DXI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_UL_DL_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_UL_DL_CON0 = 0x%x\n", MT6358_AFE_UL_DL_CON0, value);
+		       "MT6358_AFE_UL_DL_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_DL_SRC2_CON0_L, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_DL_SRC2_CON0_L = 0x%x\n",
-		       MT6358_AFE_DL_SRC2_CON0_L, value);
+		       "MT6358_AFE_DL_SRC2_CON0_L = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_UL_SRC_CON0_H, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_UL_SRC_CON0_H = 0x%x\n",
-		       MT6358_AFE_UL_SRC_CON0_H, value);
+		       "MT6358_AFE_UL_SRC_CON0_H = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_UL_SRC_CON0_L, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_UL_SRC_CON0_L = 0x%x\n",
-		       MT6358_AFE_UL_SRC_CON0_L, value);
+		       "MT6358_AFE_UL_SRC_CON0_L = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_TOP_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_TOP_CON0 = 0x%x\n", MT6358_AFE_TOP_CON0, value);
+		       "MT6358_AFE_TOP_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_TOP_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_TOP_CON0 = 0x%x\n", MT6358_AUDIO_TOP_CON0, value);
+		       "MT6358_AUDIO_TOP_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_MON_DEBUG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_MON_DEBUG0 = 0x%x\n", MT6358_AFE_MON_DEBUG0, value);
+		       "MT6358_AFE_MON_DEBUG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFUNC_AUD_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFUNC_AUD_CON0 = 0x%x\n", MT6358_AFUNC_AUD_CON0, value);
+		       "MT6358_AFUNC_AUD_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFUNC_AUD_CON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFUNC_AUD_CON1 = 0x%x\n", MT6358_AFUNC_AUD_CON1, value);
+		       "MT6358_AFUNC_AUD_CON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFUNC_AUD_CON2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFUNC_AUD_CON2 = 0x%x\n", MT6358_AFUNC_AUD_CON2, value);
+		       "MT6358_AFUNC_AUD_CON2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFUNC_AUD_CON3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFUNC_AUD_CON3 = 0x%x\n", MT6358_AFUNC_AUD_CON3, value);
+		       "MT6358_AFUNC_AUD_CON3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFUNC_AUD_CON4, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFUNC_AUD_CON4 = 0x%x\n", MT6358_AFUNC_AUD_CON4, value);
+		       "MT6358_AFUNC_AUD_CON4 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFUNC_AUD_CON5, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFUNC_AUD_CON5 = 0x%x\n", MT6358_AFUNC_AUD_CON5, value);
+		       "MT6358_AFUNC_AUD_CON5 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFUNC_AUD_CON6, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFUNC_AUD_CON6 = 0x%x\n", MT6358_AFUNC_AUD_CON6, value);
+		       "MT6358_AFUNC_AUD_CON6 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFUNC_AUD_MON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFUNC_AUD_MON0 = 0x%x\n", MT6358_AFUNC_AUD_MON0, value);
+		       "MT6358_AFUNC_AUD_MON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDRC_TUNE_MON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDRC_TUNE_MON0 = 0x%x\n", MT6358_AUDRC_TUNE_MON0, value);
+		       "MT6358_AUDRC_TUNE_MON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_FIFO_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_FIFO_CFG0 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_FIFO_CFG0, value);
+		       "MT6358_AFE_ADDA_MTKAIF_FIFO_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_FIFO_LOG_MON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_FIFO_LOG_MON1 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_FIFO_LOG_MON1, value);
+		       "MT6358_AFE_ADDA_MTKAIF_FIFO_LOG_MON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_MON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_MON0 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_MON0, value);
+		       "MT6358_AFE_ADDA_MTKAIF_MON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_MON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_MON1 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_MON1, value);
+		       "MT6358_AFE_ADDA_MTKAIF_MON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_MON2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_MON2 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_MON2, value);
+		       "MT6358_AFE_ADDA_MTKAIF_MON2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_MON3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_MON3 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_MON3, value);
+		       "MT6358_AFE_ADDA_MTKAIF_MON3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_CFG0 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_CFG0, value);
+		       "MT6358_AFE_ADDA_MTKAIF_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_RX_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_RX_CFG0 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_RX_CFG0, value);
+		       "MT6358_AFE_ADDA_MTKAIF_RX_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_RX_CFG1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_RX_CFG1 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_RX_CFG1, value);
+		       "MT6358_AFE_ADDA_MTKAIF_RX_CFG1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_RX_CFG2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_RX_CFG2 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_RX_CFG2, value);
+		       "MT6358_AFE_ADDA_MTKAIF_RX_CFG2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_RX_CFG3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_RX_CFG3 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_RX_CFG3, value);
+		       "MT6358_AFE_ADDA_MTKAIF_RX_CFG3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADDA_MTKAIF_TX_CFG1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADDA_MTKAIF_TX_CFG1 = 0x%x\n",
-		       MT6358_AFE_ADDA_MTKAIF_TX_CFG1, value);
+		       "MT6358_AFE_ADDA_MTKAIF_TX_CFG1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_SGEN_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_SGEN_CFG0 = 0x%x\n", MT6358_AFE_SGEN_CFG0, value);
+		       "MT6358_AFE_SGEN_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_SGEN_CFG1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_SGEN_CFG1 = 0x%x\n", MT6358_AFE_SGEN_CFG1, value);
+		       "MT6358_AFE_SGEN_CFG1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_ADC_ASYNC_FIFO_CFG, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_ADC_ASYNC_FIFO_CFG = 0x%x\n",
-		       MT6358_AFE_ADC_ASYNC_FIFO_CFG, value);
+		       "MT6358_AFE_ADC_ASYNC_FIFO_CFG = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_DCCLK_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_DCCLK_CFG0 = 0x%x\n", MT6358_AFE_DCCLK_CFG0, value);
+		       "MT6358_AFE_DCCLK_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_DCCLK_CFG1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_DCCLK_CFG1 = 0x%x\n", MT6358_AFE_DCCLK_CFG1, value);
+		       "MT6358_AFE_DCCLK_CFG1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_CFG, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_CFG = 0x%x\n", MT6358_AUDIO_DIG_CFG, value);
+		       "MT6358_AUDIO_DIG_CFG = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_AUD_PAD_TOP, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_AUD_PAD_TOP = 0x%x\n", MT6358_AFE_AUD_PAD_TOP, value);
+		       "MT6358_AFE_AUD_PAD_TOP = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_AUD_PAD_TOP_MON, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_AUD_PAD_TOP_MON = 0x%x\n",
-		       MT6358_AFE_AUD_PAD_TOP_MON, value);
+		       "MT6358_AFE_AUD_PAD_TOP_MON = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_AUD_PAD_TOP_MON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_AUD_PAD_TOP_MON1 = 0x%x\n",
-		       MT6358_AFE_AUD_PAD_TOP_MON1, value);
+		       "MT6358_AFE_AUD_PAD_TOP_MON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_DL_NLE_CFG, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_DL_NLE_CFG = 0x%x\n", MT6358_AFE_DL_NLE_CFG, value);
+		       "MT6358_AFE_DL_NLE_CFG = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_DL_NLE_MON, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_DL_NLE_MON = 0x%x\n", MT6358_AFE_DL_NLE_MON, value);
+		       "MT6358_AFE_DL_NLE_MON = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_CG_EN_MON, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_CG_EN_MON = 0x%x\n", MT6358_AFE_CG_EN_MON, value);
+		       "MT6358_AFE_CG_EN_MON = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_2ND_DSN_ID, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_2ND_DSN_ID = 0x%x\n",
-		       MT6358_AUDIO_DIG_2ND_DSN_ID, value);
+		       "MT6358_AUDIO_DIG_2ND_DSN_ID = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_2ND_DSN_REV0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_2ND_DSN_REV0 = 0x%x\n",
-		       MT6358_AUDIO_DIG_2ND_DSN_REV0, value);
+		       "MT6358_AUDIO_DIG_2ND_DSN_REV0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_2ND_DSN_DBI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_2ND_DSN_DBI = 0x%x\n",
-		       MT6358_AUDIO_DIG_2ND_DSN_DBI, value);
+		       "MT6358_AUDIO_DIG_2ND_DSN_DBI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDIO_DIG_2ND_DSN_DXI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDIO_DIG_2ND_DSN_DXI = 0x%x\n",
-		       MT6358_AUDIO_DIG_2ND_DSN_DXI, value);
+		       "MT6358_AUDIO_DIG_2ND_DSN_DXI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_PMIC_NEWIF_CFG3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_PMIC_NEWIF_CFG3 = 0x%x\n",
-		       MT6358_AFE_PMIC_NEWIF_CFG3, value);
+		       "MT6358_AFE_PMIC_NEWIF_CFG3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_TOP, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_TOP = 0x%x\n", MT6358_AFE_VOW_TOP, value);
+		       "MT6358_AFE_VOW_TOP = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_CFG0 = 0x%x\n", MT6358_AFE_VOW_CFG0, value);
+		       "MT6358_AFE_VOW_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_CFG1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_CFG1 = 0x%x\n", MT6358_AFE_VOW_CFG1, value);
+		       "MT6358_AFE_VOW_CFG1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_CFG2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_CFG2 = 0x%x\n", MT6358_AFE_VOW_CFG2, value);
+		       "MT6358_AFE_VOW_CFG2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_CFG3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_CFG3 = 0x%x\n", MT6358_AFE_VOW_CFG3, value);
+		       "MT6358_AFE_VOW_CFG3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_CFG4, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_CFG4 = 0x%x\n", MT6358_AFE_VOW_CFG4, value);
+		       "MT6358_AFE_VOW_CFG4 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_CFG5, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_CFG5 = 0x%x\n", MT6358_AFE_VOW_CFG5, value);
+		       "MT6358_AFE_VOW_CFG5 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_CFG6, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_CFG6 = 0x%x\n", MT6358_AFE_VOW_CFG6, value);
+		       "MT6358_AFE_VOW_CFG6 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_MON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_MON0 = 0x%x\n", MT6358_AFE_VOW_MON0, value);
+		       "MT6358_AFE_VOW_MON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_MON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_MON1 = 0x%x\n", MT6358_AFE_VOW_MON1, value);
+		       "MT6358_AFE_VOW_MON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_MON2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_MON2 = 0x%x\n", MT6358_AFE_VOW_MON2, value);
+		       "MT6358_AFE_VOW_MON2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_MON3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_MON3 = 0x%x\n", MT6358_AFE_VOW_MON3, value);
+		       "MT6358_AFE_VOW_MON3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_MON4, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_MON4 = 0x%x\n", MT6358_AFE_VOW_MON4, value);
+		       "MT6358_AFE_VOW_MON4 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_MON5, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_MON5 = 0x%x\n", MT6358_AFE_VOW_MON5, value);
+		       "MT6358_AFE_VOW_MON5 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_SN_INI_CFG, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_SN_INI_CFG = 0x%x\n",
-		       MT6358_AFE_VOW_SN_INI_CFG, value);
+		       "MT6358_AFE_VOW_SN_INI_CFG = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_TGEN_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_TGEN_CFG0 = 0x%x\n",
-		       MT6358_AFE_VOW_TGEN_CFG0, value);
+		       "MT6358_AFE_VOW_TGEN_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_POSDIV_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_POSDIV_CFG0 = 0x%x\n",
-		       MT6358_AFE_VOW_POSDIV_CFG0, value);
+		       "MT6358_AFE_VOW_POSDIV_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_HPF_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_HPF_CFG0 = 0x%x\n", MT6358_AFE_VOW_HPF_CFG0, value);
+		       "MT6358_AFE_VOW_HPF_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG0 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG0, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG1 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG1, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG2 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG2, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG3 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG3, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG4, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG4 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG4, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG4 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG5, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG5 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG5, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG5 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG6, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG6 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG6, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG6 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG7, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG7 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG7, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG7 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG8, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG8 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG8, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG8 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG9, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG9 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG9, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG9 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG10, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG10 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG10, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG10 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG11, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG11 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG11, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG11 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG12, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG12 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG12, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG12 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG13, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG13 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG13, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG13 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG14, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG14 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG14, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG14 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG15, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG15 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG15, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG15 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG16, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG16 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG16, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG16 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG17, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG17 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG17, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG17 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG18, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG18 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG18, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG18 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG19, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG19 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG19, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG19 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG20, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG20 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG20, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG20 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG21, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG21 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG21, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG21 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG22, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG22 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG22, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG22 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_CFG23, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_CFG23 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_CFG23, value);
+		       "MT6358_AFE_VOW_PERIODIC_CFG23 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_MON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_MON0 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_MON0, value);
+		       "MT6358_AFE_VOW_PERIODIC_MON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AFE_VOW_PERIODIC_MON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AFE_VOW_PERIODIC_MON1 = 0x%x\n",
-		       MT6358_AFE_VOW_PERIODIC_MON1, value);
+		       "MT6358_AFE_VOW_PERIODIC_MON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_DSN_ID, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_DSN_ID = 0x%x\n", MT6358_AUDENC_DSN_ID, value);
+		       "MT6358_AUDENC_DSN_ID = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_DSN_REV0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_DSN_REV0 = 0x%x\n", MT6358_AUDENC_DSN_REV0, value);
+		       "MT6358_AUDENC_DSN_REV0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_DSN_DBI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_DSN_DBI = 0x%x\n", MT6358_AUDENC_DSN_DBI, value);
+		       "MT6358_AUDENC_DSN_DBI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_DSN_FPI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_DSN_FPI = 0x%x\n", MT6358_AUDENC_DSN_FPI, value);
+		       "MT6358_AUDENC_DSN_FPI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON0 = 0x%x\n", MT6358_AUDENC_ANA_CON0, value);
+		       "MT6358_AUDENC_ANA_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON1 = 0x%x\n", MT6358_AUDENC_ANA_CON1, value);
+		       "MT6358_AUDENC_ANA_CON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON2 = 0x%x\n", MT6358_AUDENC_ANA_CON2, value);
+		       "MT6358_AUDENC_ANA_CON2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON3 = 0x%x\n", MT6358_AUDENC_ANA_CON3, value);
+		       "MT6358_AUDENC_ANA_CON3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON4, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON4 = 0x%x\n", MT6358_AUDENC_ANA_CON4, value);
+		       "MT6358_AUDENC_ANA_CON4 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON5, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON5 = 0x%x\n", MT6358_AUDENC_ANA_CON5, value);
+		       "MT6358_AUDENC_ANA_CON5 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON6, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON6 = 0x%x\n", MT6358_AUDENC_ANA_CON6, value);
+		       "MT6358_AUDENC_ANA_CON6 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON7, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON7 = 0x%x\n", MT6358_AUDENC_ANA_CON7, value);
+		       "MT6358_AUDENC_ANA_CON7 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON8, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON8 = 0x%x\n", MT6358_AUDENC_ANA_CON8, value);
+		       "MT6358_AUDENC_ANA_CON8 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON9, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON9 = 0x%x\n", MT6358_AUDENC_ANA_CON9, value);
+		       "MT6358_AUDENC_ANA_CON9 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON10, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON10 = 0x%x\n", MT6358_AUDENC_ANA_CON10, value);
+		       "MT6358_AUDENC_ANA_CON10 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON11, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON11 = 0x%x\n", MT6358_AUDENC_ANA_CON11, value);
+		       "MT6358_AUDENC_ANA_CON11 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDENC_ANA_CON12, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDENC_ANA_CON12 = 0x%x\n", MT6358_AUDENC_ANA_CON12, value);
+		       "MT6358_AUDENC_ANA_CON12 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_DSN_ID, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_DSN_ID = 0x%x\n", MT6358_AUDDEC_DSN_ID, value);
+		       "MT6358_AUDDEC_DSN_ID = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_DSN_REV0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_DSN_REV0 = 0x%x\n", MT6358_AUDDEC_DSN_REV0, value);
+		       "MT6358_AUDDEC_DSN_REV0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_DSN_DBI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_DSN_DBI = 0x%x\n", MT6358_AUDDEC_DSN_DBI, value);
+		       "MT6358_AUDDEC_DSN_DBI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_DSN_FPI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_DSN_FPI = 0x%x\n", MT6358_AUDDEC_DSN_FPI, value);
+		       "MT6358_AUDDEC_DSN_FPI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON0 = 0x%x\n", MT6358_AUDDEC_ANA_CON0, value);
+		       "MT6358_AUDDEC_ANA_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON1 = 0x%x\n", MT6358_AUDDEC_ANA_CON1, value);
+		       "MT6358_AUDDEC_ANA_CON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON2 = 0x%x\n", MT6358_AUDDEC_ANA_CON2, value);
+		       "MT6358_AUDDEC_ANA_CON2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON3 = 0x%x\n", MT6358_AUDDEC_ANA_CON3, value);
+		       "MT6358_AUDDEC_ANA_CON3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON4, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON4 = 0x%x\n", MT6358_AUDDEC_ANA_CON4, value);
+		       "MT6358_AUDDEC_ANA_CON4 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON5, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON5 = 0x%x\n", MT6358_AUDDEC_ANA_CON5, value);
+		       "MT6358_AUDDEC_ANA_CON5 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON6, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON6 = 0x%x\n", MT6358_AUDDEC_ANA_CON6, value);
+		       "MT6358_AUDDEC_ANA_CON6 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON7, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON7 = 0x%x\n", MT6358_AUDDEC_ANA_CON7, value);
+		       "MT6358_AUDDEC_ANA_CON7 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON8, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON8 = 0x%x\n", MT6358_AUDDEC_ANA_CON8, value);
+		       "MT6358_AUDDEC_ANA_CON8 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON9, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON9 = 0x%x\n", MT6358_AUDDEC_ANA_CON9, value);
+		       "MT6358_AUDDEC_ANA_CON9 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON10, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON10 = 0x%x\n", MT6358_AUDDEC_ANA_CON10, value);
+		       "MT6358_AUDDEC_ANA_CON10 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON11, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON11 = 0x%x\n", MT6358_AUDDEC_ANA_CON11, value);
+		       "MT6358_AUDDEC_ANA_CON11 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON12, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON12 = 0x%x\n", MT6358_AUDDEC_ANA_CON12, value);
+		       "MT6358_AUDDEC_ANA_CON12 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON13, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON13 = 0x%x\n", MT6358_AUDDEC_ANA_CON13, value);
+		       "MT6358_AUDDEC_ANA_CON13 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON14, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON14 = 0x%x\n", MT6358_AUDDEC_ANA_CON14, value);
+		       "MT6358_AUDDEC_ANA_CON14 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ANA_CON15, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ANA_CON15 = 0x%x\n", MT6358_AUDDEC_ANA_CON15, value);
+		       "MT6358_AUDDEC_ANA_CON15 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ELR_NUM, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ELR_NUM = 0x%x\n", MT6358_AUDDEC_ELR_NUM, value);
+		       "MT6358_AUDDEC_ELR_NUM = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDDEC_ELR_0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDDEC_ELR_0 = 0x%x\n", MT6358_AUDDEC_ELR_0, value);
+		       "MT6358_AUDDEC_ELR_0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDZCD_DSN_ID, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDZCD_DSN_ID = 0x%x\n", MT6358_AUDZCD_DSN_ID, value);
+		       "MT6358_AUDZCD_DSN_ID = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDZCD_DSN_REV0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDZCD_DSN_REV0 = 0x%x\n", MT6358_AUDZCD_DSN_REV0, value);
+		       "MT6358_AUDZCD_DSN_REV0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDZCD_DSN_DBI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDZCD_DSN_DBI = 0x%x\n", MT6358_AUDZCD_DSN_DBI, value);
+		       "MT6358_AUDZCD_DSN_DBI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_AUDZCD_DSN_FPI, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_AUDZCD_DSN_FPI = 0x%x\n", MT6358_AUDZCD_DSN_FPI, value);
+		       "MT6358_AUDZCD_DSN_FPI = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_ZCD_CON0, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_ZCD_CON0 = 0x%x\n", MT6358_ZCD_CON0, value);
+		       "MT6358_ZCD_CON0 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_ZCD_CON1, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_ZCD_CON1 = 0x%x\n", MT6358_ZCD_CON1, value);
+		       "MT6358_ZCD_CON1 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_ZCD_CON2, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_ZCD_CON2 = 0x%x\n", MT6358_ZCD_CON2, value);
+		       "MT6358_ZCD_CON2 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_ZCD_CON3, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_ZCD_CON3 = 0x%x\n", MT6358_ZCD_CON3, value);
+		       "MT6358_ZCD_CON3 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_ZCD_CON4, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_ZCD_CON4 = 0x%x\n", MT6358_ZCD_CON4, value);
+		       "MT6358_ZCD_CON4 = 0x%x\n", value);
 	regmap_read(priv->regmap, MT6358_ZCD_CON5, &value);
 	n += scnprintf(buffer + n, size - n,
-		       "[0x%x] MT6358_ZCD_CON5 = 0x%x\n", MT6358_ZCD_CON5, value);
+		       "MT6358_ZCD_CON5 = 0x%x\n", value);
 
 	ret = simple_read_from_buffer(buf, count, pos, buffer, n);
 	kfree(buffer);

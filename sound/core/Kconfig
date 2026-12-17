@@ -37,6 +37,12 @@ config SND_JACK_INPUT_DEV
 	depends on SND_JACK
 	default y if INPUT=y || INPUT=SND
 
+config SND_JACK_INPUT_DEV_RUBY
+	bool "Type-C analog headset jack (fire)"
+	depends on SND_JACK
+	help
+	  Report a headset jack for analog USB Type-C adapters.
+
 config SND_OSSEMUL
 	bool "Enable OSS Emulation"
 	select SOUND_OSS_CORE
