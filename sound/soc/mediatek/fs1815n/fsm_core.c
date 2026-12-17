@@ -107,7 +107,8 @@ static uint16_t g_crc16table[CRC16_TABLE_SIZE] = {
 
 static struct fsm_config g_fsm_config = {
 	.dev_count  = 0,
-	.volume     = FSM_VOLUME_MAX,
+	/* Start FSM playback 12 dB below full scale to reduce startup crackle. */
+	.volume     = 0xDF,
 	.next_scene = FSM_SCENE_MUSIC,
 	.i2s_bclk   = 1536000,
 	.i2s_srate  = 48000,
