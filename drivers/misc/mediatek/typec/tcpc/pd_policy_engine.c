@@ -1055,9 +1055,17 @@ static inline bool pd_try_get_vdm_event(
 {
 	bool ret = false;
 	struct pd_port *pd_port = &tcpc->pd_port;
+	int rv = 0;
+	uint32_t chip_id;
+	rv = tcpci_get_chip_id(tcpc, &chip_id);
 
 	switch (pd_port->pe_pd_state) {
 #ifdef CONFIG_USB_PD_PE_SINK
+	case PE_SNK_TRANSITION_SINK:
+		if (!rv && SC2150A_DID == chip_id)  {
+			ret = pd_get_vdm_event(tcpc, pd_event);
+		}
+		break;
 	case PE_SNK_READY:
 		ret = pd_get_vdm_event(tcpc, pd_event);
 		break;
@@ -1334,12 +1342,6 @@ int pd_policy_engine_run(struct tcpc_device *tcpc)
 	uint8_t ret;
 	struct pd_port *pd_port = &tcpc->pd_port;
 	struct pd_event *pd_event = pd_get_curr_pd_event(pd_port);
-
-	if(tcpc->ops->set_msg_header == NULL)
-	{
-		pr_err("tcpc->ops->set_msg_header == NULL , return\n");
-		return false;
-	}
 
 	ret = pd_try_get_next_event(tcpc, pd_event);
 	if (ret == PE_NEW_EVT_NULL) {

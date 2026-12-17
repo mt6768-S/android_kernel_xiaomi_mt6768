@@ -1,6 +1,5 @@
 /*
  * Copyright (C) 2017 MediaTek Inc.
- * Copyright (C) 2021 XiaoMi, Inc.
  *
  * Mediatek wusb3801 Type-C Port Control Driver
  *
@@ -44,6 +43,7 @@
 #include <linux/kthread.h>
 #include <linux/hrtimer.h>
 #include <linux/version.h>
+#include <linux/power_supply.h>
 
 #include <linux/sched/rt.h>
 #include <uapi/linux/sched/types.h>
@@ -51,11 +51,6 @@
 #include "inc/tcpci.h"
 #include "inc/tcpci_timer.h"
 #include "inc/tcpci_typec.h"
-
-#ifdef CONFIG_CHARGER_BQ2589X_CHARGER
-#define __BQ25890H__ 1
-#include "../../../../power/supply/mediatek/charger/bq2589x_reg.h"
-#endif
 
 #if 1 /*  #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 9, 0))*/
 #include <linux/sched/rt.h>
@@ -96,14 +91,14 @@ struct wusb3801_chip {
 	int irq;
 	int chip_id;
 };
-
+/*
 #ifdef __TEST_CC_PATCH__
-extern	uint8_t     typec_cc_orientation;
-#endif	/* __TEST_CC_PATCH__ */
-static struct i2c_client *w_client;
+	uint8_t     typec_cc_orientation;
+#endif	
+*/
+extern uint8_t     typec_cc_orientation;
 
-static bool g_irq_3801_flag = false;
-struct wusb3801_chip *g_3801_chip = NULL;
+static struct i2c_client *w_client;
 
 static int wusb3801_read_device(void *client, u32 reg, int len, void *dst)
 {
@@ -219,6 +214,8 @@ static int test_cc_patch(struct wusb3801_chip *chip)
 	dev_err(cdev, "%s \n", __func__);
 
 	wusb3801_i2c_write8(chip->tcpc,
+			WUSB3801_REG_CONTROL0, 0x25);
+	wusb3801_i2c_write8(chip->tcpc,
 			WUSB3801_REG_TEST_02, 0x82);
 	msleep(100);
 	wusb3801_i2c_write8(chip->tcpc,
@@ -240,8 +237,10 @@ static int test_cc_patch(struct wusb3801_chip *chip)
 	if (ret & WUSB3801_FORCE_ERR_RCY_MASK) {
 		pr_err("wusb3801 [%s]enter error recovery :0x%x\n", __func__, ret);
 		wusb3801_i2c_write8(chip->tcpc, WUSB3801_REG_TEST_02, 0x00);
-		wusb3801_i2c_write8(chip->tcpc, WUSB3801_REG_TEST_09, 0x00);
 	}
+	msleep(100);
+	wusb3801_i2c_write8(chip->tcpc,
+			WUSB3801_REG_CONTROL0, 0x24);
     return BITS_GET(rc, 0x40);
 }
 #endif /* __TEST_CC_PATCH__ */
@@ -255,6 +254,7 @@ static void wusb3801_irq_work_handler(struct kthread_work *work)
 	int int_sts;
 	uint8_t status, type;
 	struct tcpc_device *tcpc;
+	static u8 flg = 0;
 
 	if (0 == first_check_flag)
 		return;
@@ -274,6 +274,10 @@ static void wusb3801_irq_work_handler(struct kthread_work *work)
 		pr_err("%s: failed to read reg status\n", __func__);
 		return;
 	}
+	if((flg) && (rc == 0x88)){
+		rc = 0;
+		int_sts = 0x02;
+	}
 	pr_info("%s WUSB3801_REG_STATUS : 0x%02x\n", __func__, rc);
 
 	pr_info("%s: int_sts[0x%02x]\n", __func__, int_sts);
@@ -283,9 +287,12 @@ static void wusb3801_irq_work_handler(struct kthread_work *work)
 	pr_info("sts[0x%02x], type[0x%02x]\n", status, type);
 	if (int_sts & WUSB3801_INT_DETACH) {
 		#ifdef __TEST_CC_PATCH__
+		flg = 0;
 		if (chip->cc_test_flag == 1) {
 			pr_err("%s: test_cc_patch not used int and return \n", __func__);
 			tcpci_unlock_typec(tcpc);
+			//msleep(200);
+			wusb3801_i2c_read8(chip->tcpc, WUSB3801_REG_INTERRUPT);
 			return;
 		}
 		#endif	/* __TEST_CC_PATCH__ */
@@ -297,6 +304,8 @@ static void wusb3801_irq_work_handler(struct kthread_work *work)
 		    tcpci_source_vbus(tcpc, TCP_VBUS_CTRL_TYPEC, TCPC_VBUS_SOURCE_0V, 0);
 		}
 		tcpc->typec_attach_old = TYPEC_UNATTACHED;
+		//msleep(200);
+		wusb3801_i2c_read8(chip->tcpc, WUSB3801_REG_INTERRUPT);
 	}
 	if (int_sts & WUSB3801_INT_ATTACH) {
 #ifdef __TEST_CC_PATCH__
@@ -330,6 +339,7 @@ static void wusb3801_irq_work_handler(struct kthread_work *work)
 				tcpc->typec_role = TYPEC_ROLE_SRC;
 				tcpci_notify_role_swap(tcpc, TCP_NOTIFY_DR_SWAP, PD_ROLE_DFP);
 		}*/
+		flg = 1;
 		if (tcpc->typec_attach_new != TYPEC_ATTACHED_SRC) {
 				tcpc->typec_attach_new = TYPEC_ATTACHED_SRC;
 				tcpci_source_vbus(tcpc, TCP_VBUS_CTRL_TYPEC, TCPC_VBUS_SOURCE_5V, 0);
@@ -348,6 +358,12 @@ static void wusb3801_irq_work_handler(struct kthread_work *work)
 				tcpc->typec_attach_old = TYPEC_ATTACHED_SNK;
 		}
 		break;
+	case WUSB3801_TYPE_AUD_ACC:
+		if (tcpc->typec_attach_new != TYPEC_ATTACHED_AUDIO) {
+			tcpc->typec_attach_new = TYPEC_ATTACHED_AUDIO;
+			tcpci_notify_typec_state(tcpc);
+			tcpc->typec_attach_old = TYPEC_ATTACHED_AUDIO;
+		}
 	default:
 		pr_err("%s: Unknwon type[0x%02x]\n", __func__, type);
 		break;
@@ -357,35 +373,12 @@ static void wusb3801_irq_work_handler(struct kthread_work *work)
 	tcpci_unlock_typec(tcpc);
 }
 
-void wusb3801_intr_handler_resume(void)
-{
-	if (g_irq_3801_flag == true) {
-		g_irq_3801_flag = false;
-		pr_err("%s:ljj  g_irq_3801_flag is true\n", __func__);
-		__pm_wakeup_event(g_3801_chip->irq_wake_lock, WUSB3801_IRQ_WAKE_TIME);
-		kthread_queue_work(&g_3801_chip->irq_worker, &g_3801_chip->irq_work);
-	}
-	return;
-}
 
 static irqreturn_t wusb3801_intr_handler(int irq, void *data)
 {
 	struct wusb3801_chip *chip = data;
-
-#ifdef CONFIG_CHARGER_BQ2589X_CHARGER
-	if (bq2589x_get_cdp_status() == true) {
-		pr_err("%s:ljj  bq2589x_get_cdp_status is true,returned!!!\n", __func__);
-		g_irq_3801_flag = true;
-		g_3801_chip = chip;
-	} else {
-#else
-	if(1) {
-#endif
 	__pm_wakeup_event(chip->irq_wake_lock, WUSB3801_IRQ_WAKE_TIME);
-
 	kthread_queue_work(&chip->irq_worker, &chip->irq_work);
-	}
-
 	return IRQ_HANDLED;
 }
 
@@ -420,16 +413,14 @@ static int wusb3801_init_alert(struct tcpc_device *tcpc)
 		chip->irq_gpio, ret);
 		goto init_alert_err;
 	}
-
+	
 	chip->irq = gpio_to_irq(chip->irq_gpio);
 	if (chip->irq <= 0) {
 		pr_err("%s gpio to irq fail, chip->irq(%d)\n",
 						__func__, chip->irq);
 		goto init_alert_err;
 	}
-
 	pr_info("%s : IRQ number = %d\n", __func__, chip->irq);
-
 	kthread_init_worker(&chip->irq_worker);
 	chip->irq_worker_task = kthread_run(kthread_worker_fn,
 			&chip->irq_worker, "chip->tcpc_desc->name");
@@ -447,11 +438,12 @@ static int wusb3801_init_alert(struct tcpc_device *tcpc)
 	if (ret & WUSB3801_FORCE_ERR_RCY_MASK) {
 		pr_err("wusb3801 [%s]enter error recovery :0x%x\n", __func__, ret);
 		wusb3801_i2c_write8(chip->tcpc, WUSB3801_REG_TEST_02, 0x00);
-		wusb3801_i2c_write8(chip->tcpc, WUSB3801_REG_TEST_09, 0x00);
 	}
+	/*K19A WXYFB-996 K19A charger cclogic bring up by miaozhichao at 2021/3/23 start*/
 	ret = request_irq(chip->irq, wusb3801_intr_handler,
 		IRQF_TRIGGER_FALLING | IRQF_NO_THREAD |
 		IRQF_NO_SUSPEND, name, chip);
+  	/*K19A WXYFB-996 K19A charger cclogic bring up by miaozhichao at 2021/3/23 end*/
 	if (ret < 0) {
 		pr_err("Error: failed to request irq%d (gpio = %d, ret = %d)\n",
 			chip->irq, chip->irq_gpio, ret);
@@ -498,7 +490,6 @@ static int wusb3801_get_power_status(
 		struct tcpc_device *tcpc, uint16_t *pwr_status)
 {
 		pr_info("%s enter \n", __func__);
-	*pwr_status = 0;
 	return 0;
 }
 
@@ -545,6 +536,7 @@ static int wusb3801_tcpc_deinit(struct tcpc_device *tcpc_dev)
 	return 0;
 }
 
+
 static int wusb3801_tcpc_get_mode(struct tcpc_device *tcpc, int *typec_mode)
 {
 	int rc;
@@ -564,10 +556,10 @@ static int wusb3801_tcpc_get_mode(struct tcpc_device *tcpc, int *typec_mode)
 
 	switch (type) {
 	case WUSB3801_TYPE_SNK:
-		*typec_mode = 2;
+		*typec_mode = POWER_SUPPLY_TYPEC_SINK;
 		break;
 	case WUSB3801_TYPE_SRC:
-		*typec_mode = 1;
+		*typec_mode = POWER_SUPPLY_TYPEC_SOURCE_DEFAULT;
 		break;
 	default:
 		*typec_mode = 0;
@@ -577,7 +569,7 @@ static int wusb3801_tcpc_get_mode(struct tcpc_device *tcpc, int *typec_mode)
 
 	return 0;
 }
-
+#if 0
 static int wusb3801_set_role(struct tcpc_device *tcpc, int mode)
 {
 	int rc = 0;
@@ -630,6 +622,49 @@ static int wusb3801_set_role(struct tcpc_device *tcpc, int mode)
 	// }
 	return rc;
 }
+#endif
+
+#ifdef CONFIG_USB_POWER_DELIVERY
+static int wusb3801_set_msg_header(
+	struct tcpc_device *tcpc, uint8_t power_role, uint8_t data_role)
+{
+		pr_info("%s enter \n", __func__);
+	return 0;
+}
+static int wusb3801_set_rx_enable(struct tcpc_device *tcpc, uint8_t enable)
+{
+		pr_info("%s enter \n", __func__);
+	return 0;
+}
+static int wusb3801_protocol_reset(struct tcpc_device *tcpc_dev)
+{
+		pr_info("%s enter \n", __func__);
+	return 0;
+}
+static int wusb3801_get_message(struct tcpc_device *tcpc, uint32_t *payload,
+			uint16_t *msg_head, enum tcpm_transmit_type *frame_type)
+{
+		pr_info("%s enter \n", __func__);
+	return 0;
+}
+static int wusb3801_transmit(struct tcpc_device *tcpc,
+	enum tcpm_transmit_type type, uint16_t header, const uint32_t *data)
+{
+		pr_info("%s enter \n", __func__);
+	return 0;
+}
+static int wusb3801_set_bist_test_mode(struct tcpc_device *tcpc, bool en)
+{
+		pr_info("%s enter \n", __func__);
+	return 0;
+}
+static int wusb3801_set_bist_carrier_mode(
+	struct tcpc_device *tcpc, uint8_t pattern)
+{
+		pr_info("%s enter \n", __func__);
+	return 0;
+}
+#endif // CONFIG_USB_POWER_DELIVERY
 
 static struct tcpc_ops wusb3801_tcpc_ops = {
 	.init = wusb3801_tcpc_init,
@@ -641,12 +676,21 @@ static struct tcpc_ops wusb3801_tcpc_ops = {
 	.get_fault_status = wusb3801_get_fault_status,
 	.get_cc = wusb3801_get_cc,
 	.set_cc = wusb3801_set_cc,
-	.set_role = wusb3801_set_role,
+	//.set_role = wusb3801_set_role,
 	.get_mode = wusb3801_tcpc_get_mode,
 	.set_polarity = wusb3801_set_polarity,
 	.set_low_rp_duty = wusb3801_set_low_rp_duty,
 	.set_vconn = wusb3801_set_vconn,
 	.deinit = wusb3801_tcpc_deinit,
+#ifdef CONFIG_USB_POWER_DELIVERY
+	.set_msg_header = wusb3801_set_msg_header,
+	.set_rx_enable = wusb3801_set_rx_enable,
+	.protocol_reset = wusb3801_protocol_reset,
+	.get_message = wusb3801_get_message,
+	.transmit = wusb3801_transmit,
+	.set_bist_test_mode = wusb3801_set_bist_test_mode,
+	.set_bist_carrier_mode = wusb3801_set_bist_carrier_mode,
+#endif
 };
 
 
@@ -660,22 +704,22 @@ static int mt_parse_dt(struct wusb3801_chip *chip, struct device *dev)
 
 	pr_info("%s\n", __func__);
 
-	np = of_find_node_by_name(NULL, "type_c_port0");
+	np = of_find_node_by_name(NULL, "usb_type_c_wusb3801");
 	if (!np) {
 		pr_err("%s find node type_c_port0 fail\n", __func__);
 		return -ENODEV;
 	}
 
 #if (!defined(CONFIG_MTK_GPIO) || defined(CONFIG_MTK_GPIOLIB_STAND))
-	ret = of_get_named_gpio(np, "mt6370pd,intr_gpio", 0);
+	ret = of_get_named_gpio(np, "wusb3801,irq-gpio", 0);
 	if (ret < 0) {
 		pr_err("%s no intr_gpio info\n", __func__);
 		return ret;
 	}
 	chip->irq_gpio = ret;
-#else
+#else 
 	ret = of_property_read_u32(
-		np, "mt6370pd,intr_gpio_num", &chip->irq_gpio);
+		np, "wusb3801,irq-gpio_num", &chip->irq_gpio);
 	if (ret < 0)
 		pr_err("%s no intr_gpio info\n", __func__);
 #endif
@@ -731,16 +775,15 @@ static void wusb3801_first_check_typec_work(struct work_struct *work)
     int status, type, rc, int_sts;
 
 	tcpci_lock_typec(chip->tcpc);
-	if (chip->cc_test_flag == 1 || typec_cc_orientation != 0) {
+/*	if (chip->cc_test_flag == 1 || typec_cc_orientation != 0) {
 		pr_err("%s: first enter interrupt and return \n", __func__);
 		tcpci_unlock_typec(chip->tcpc);
 		return ;
-	}
+	}*/
 	/* get interrupt */
 	rc = wusb3801_i2c_read8(chip->tcpc, WUSB3801_REG_INTERRUPT);
 	if (rc < 0) {
 		pr_err("%s: failed to read interrupt\n", __func__);
-		tcpci_unlock_typec(chip->tcpc);
 		return ;
 	}
 	int_sts = rc & WUSB3801_INT_STS_MASK;
@@ -749,7 +792,6 @@ static void wusb3801_first_check_typec_work(struct work_struct *work)
 	rc = wusb3801_i2c_read8(chip->tcpc, WUSB3801_REG_STATUS);
 	if (rc < 0) {
 		pr_err("%s: failed to read reg status\n", __func__);
-		tcpci_unlock_typec(chip->tcpc);
 		return ;
 	}
 	pr_info("%s WUSB3801_REG_STATUS : 0x%02x\n", __func__, rc);
@@ -812,7 +854,7 @@ static int wusb3801_tcpcdev_init(struct wusb3801_chip *chip, struct device *dev)
 
 	const char *name = "default";
 
-	np = of_find_node_by_name(NULL, "type_c_port0");
+	np = of_find_node_by_name(NULL, "usb_type_c_wusb3801");
 	if (!np) {
 		pr_err("%s find node mt6370 fail\n", __func__);
 		return -ENODEV;
@@ -821,7 +863,7 @@ static int wusb3801_tcpcdev_init(struct wusb3801_chip *chip, struct device *dev)
 	desc = devm_kzalloc(dev, sizeof (*desc), GFP_KERNEL);
 	if (!desc)
 		return -ENOMEM;
-	if (of_property_read_u32(np, "mt-tcpc,role_def", &val) >= 0) {
+	if (of_property_read_u32(np, "wusb3801-tcpc,role_def", &val) >= 0) {
 		if (val >= TYPEC_ROLE_NR)
 			desc->role_def = TYPEC_ROLE_DRP;
 		else
@@ -832,7 +874,7 @@ static int wusb3801_tcpcdev_init(struct wusb3801_chip *chip, struct device *dev)
 	}
 
 	if (of_property_read_u32(
-		np, "mt-tcpc,notifier_supply_num", &val) >= 0) {
+		np, "wusb3801-tcpc,notifier_supply_num", &val) >= 0) {
 		if (val < 0)
 			desc->notifier_supply_num = 0;
 		else
@@ -840,7 +882,7 @@ static int wusb3801_tcpcdev_init(struct wusb3801_chip *chip, struct device *dev)
 	} else
 		desc->notifier_supply_num = 0;
 
-	if (of_property_read_u32(np, "mt-tcpc,rp_level", &val) >= 0) {
+	if (of_property_read_u32(np, "wusb3801,rp_level", &val) >= 0) {
 		switch (val) {
 		case 0: /* RP Default */
 			desc->rp_lvl = TYPEC_CC_RP_DFT;
@@ -857,7 +899,7 @@ static int wusb3801_tcpcdev_init(struct wusb3801_chip *chip, struct device *dev)
 	}
 	desc->rp_lvl = TYPEC_CC_RP_1_5;
 
-	of_property_read_string(np, "mt-tcpc,name", (char const **)&name);
+	of_property_read_string(np, "wusb3801-tcpc,name", (char const **)&name);
 
 	len = strlen(name);
 	desc->name = kzalloc(len+1, GFP_KERNEL);
@@ -982,10 +1024,10 @@ static int wusb3801_i2c_probe(struct i2c_client *client,
 {
 	struct wusb3801_chip *chip;
 	int ret = 0, chip_id;
-	int i, rc;
+//	int i, rc;
 	bool use_dt = client->dev.of_node;
 
-	pr_info("%s\n", __func__);
+	pr_err("ljj124 %s\n", __func__);
 	if (i2c_check_functionality(client->adapter,
 			I2C_FUNC_SMBUS_I2C_BLOCK | I2C_FUNC_SMBUS_BYTE_DATA))
 		pr_info("I2C functionality : OK...\n");
@@ -993,12 +1035,13 @@ static int wusb3801_i2c_probe(struct i2c_client *client,
 		pr_info("I2C functionality check : failuare...\n");
 
 	chip_id = wusb3801_check_revision(client);
+	pr_err("szw:chip_id=%d\n",chip_id);
 	if (chip_id < 0) {
 		chip_id = wusb3801_check_revision(client);
 		if (chip_id < 0)
 			return chip_id;
 	}
-
+pr_err("szw:chip_id2=%d\n",chip_id);
 	chip = devm_kzalloc(&client->dev, sizeof (*chip), GFP_KERNEL);
 	if (!chip)
 		return -ENOMEM;
@@ -1055,17 +1098,15 @@ static int wusb3801_i2c_probe(struct i2c_client *client,
 	}
 #endif /* __TEST_CC_PATCH__ */
 	wusb3801_i2c_write8(chip->tcpc,
-			WUSB3801_REG_CONTROL0, 0x24);
-
-	for (i = WUSB3801_REG_VERSION_ID ; i <= WUSB3801_REG_TEST_12; i++) {
+			WUSB3801_REG_CONTROL0, 0x2C);
+/*	for (i = WUSB3801_REG_VERSION_ID ; i <= WUSB3801_REG_TEST_12; i++) {
 		rc = i2c_smbus_read_byte_data(chip->client, (uint8_t)i);
 		if (rc < 0) {
 			pr_err("cannot read 0x%02x\n", i);
 			rc = 0;
 		}
 		pr_err("from 0x%02x read 0x%02x\n", (uint8_t)i, rc);
-	}
-
+	} */
 	pr_info("%s probe OK!\n", __func__);
 	return 0;
 
@@ -1079,7 +1120,7 @@ err_irq_init:
 	tcpc_device_unregister(chip->dev, chip->tcpc);
 err_tcpc_reg:
 	wakeup_source_unregister(chip->i2c_wake_lock);
-    wakeup_source_unregister(chip->irq_wake_lock);
+	wakeup_source_unregister(chip->irq_wake_lock);
 	return ret;
 }
 
@@ -1181,13 +1222,13 @@ static const struct i2c_device_id wusb3801_id_table[] = {
 MODULE_DEVICE_TABLE(i2c, wusb3801_id_table);
 
 static const struct of_device_id rt_match_table[] = {
-	{.compatible = "mediatek,usb_type_c",},
+	{.compatible = "mediatek,usb_type_c_wusb3801",},
 	{},
 };
 
 static struct i2c_driver wusb3801_driver = {
 	.driver = {
-		.name = "usb_type_c",
+		.name = "usb_type_c_wusb3801",
 		.owner = THIS_MODULE,
 		.of_match_table = rt_match_table,
 		.pm = wusb3801_PM_OPS,
@@ -1203,7 +1244,7 @@ static int __init wusb3801_init(void)
 	struct device_node *np;
 
 	pr_info("%s (%s): initializing...\n", __func__, WUSB3801_DRV_VERSION);
-	np = of_find_node_by_name(NULL, "usb_type_c");
+	np = of_find_node_by_name(NULL, "usb_type_c_wusb3801");
 	if (np != NULL)
 		pr_info("usb_type_c node found...\n");
 	else

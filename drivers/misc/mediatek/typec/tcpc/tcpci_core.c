@@ -576,7 +576,6 @@ static void tcpc_event_init_work(struct work_struct *work)
 	tcpc->bat_psy = power_supply_get_by_name("battery");
 	if (!tcpc->bat_psy) {
 		TCPC_ERR("%s get battery psy fail\n", __func__);
-		tcpci_unlock_typec(tcpc);
 		return;
 	}
 	tcpc->charging_status = BSDO_BAT_INFO_IDLE;
