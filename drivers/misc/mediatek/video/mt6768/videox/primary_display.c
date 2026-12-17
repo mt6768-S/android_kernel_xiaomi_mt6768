@@ -9971,7 +9971,11 @@ unsigned int primary_display_get_idle_interval(unsigned int fps)
 	/*calculate the timeout to enter idle in ms*/
 
 	if (fps > 0)
+#ifdef CONFIG_TARGET_PRODUCT_FIRE
+		idle_interval = (90 * 1000) / fps + 1;
+#else
 		idle_interval = (3 * 1000) / fps + 1;
+#endif
 
 	DISPMSG("[fps]:%s,[fps->idle interval][%d fps->%d ms]\n",
 		__func__, fps, idle_interval);
