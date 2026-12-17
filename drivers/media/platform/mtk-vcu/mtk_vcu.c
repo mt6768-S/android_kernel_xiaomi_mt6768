@@ -984,6 +984,10 @@ static int vcu_gce_cmd_flush(struct mtk_vcu *vcu,
 		mutex_unlock(&vcu->gce_cmds_mutex[codec_type]);
 		return -EINVAL;
 	}
+	if (cmds->cmd_cnt > VCODEC_CMDQ_CMD_MAX) {
+		mutex_unlock(&vcu->gce_cmds_mutex[codec_type]);
+		return -EINVAL;
+	}
 
 	buff.vcu_ptr = vcu;
 	buff.vcu_queue = q;
@@ -1006,6 +1010,19 @@ static int vcu_gce_cmd_flush(struct mtk_vcu *vcu,
 		mutex_unlock(&vcu->gce_cmds_mutex[codec_type]);
 		return -EINVAL;
 	}
+	ret = down_interruptible(&vcu->gce_info[gce_idx].buff_sem[gce_order]);
+	if (ret) {
+		mutex_unlock(&vcu->gce_cmds_mutex[codec_type]);
+		return -ERESTARTSYS;
+	}
+	pkt_ptr = cmdq_pkt_create(cl);
+	if (IS_ERR_OR_NULL(pkt_ptr)) {
+		ret = pkt_ptr ? PTR_ERR(pkt_ptr) : -ENOMEM;
+		up(&vcu->gce_info[gce_idx].buff_sem[gce_order]);
+		mutex_unlock(&vcu->gce_cmds_mutex[codec_type]);
+		return ret;
+	}
+	buff.pkt_ptr = pkt_ptr;
 	time_check_end(100, strlen(vcodec_param_string));
 
 	time_check_start();
@@ -1043,18 +1060,6 @@ static int vcu_gce_cmd_flush(struct mtk_vcu *vcu,
 	time_check_end(100, strlen(vcodec_param_string));
 
 	time_check_start();
-	pkt_ptr = cmdq_pkt_create(cl);
-	if (IS_ERR_OR_NULL(pkt_ptr)) {
-		pr_info("[VCU] cmdq_pkt_create fail\n");
-		pkt_ptr = NULL;
-	}
-	buff.pkt_ptr = pkt_ptr;
-
-	if (cmds->cmd_cnt >= VCODEC_CMDQ_CMD_MAX) {
-		pr_info("[VCU] cmd_cnt (%d) overflow!!\n", cmds->cmd_cnt);
-		cmds->cmd_cnt = VCODEC_CMDQ_CMD_MAX;
-		ret = -EINVAL;
-	}
 
 #if defined(CONFIG_MTK_SEC_VIDEO_PATH_SUPPORT)
 	if (buff.cmdq_buff.codec_type == VCU_VENC) {
@@ -1106,11 +1111,6 @@ static int vcu_gce_cmd_flush(struct mtk_vcu *vcu,
 			cmds->dma_offset[i], cmds->dma_size[i]);
 	}
 
-	ret = down_interruptible(&vcu_ptr->gce_info[gce_idx].buff_sem[gce_order]);
-	if (ret < 0) {
-		mutex_unlock(&vcu->gce_cmds_mutex[codec_type]);
-		return -ERESTARTSYS;
-	}
 	memcpy(&vcu_ptr->gce_info[gce_idx].buff[gce_order], &buff, sizeof(buff));
 
 	pkt_ptr->err_cb.cb =
@@ -1124,16 +1124,21 @@ static int vcu_gce_cmd_flush(struct mtk_vcu *vcu,
 		buff.cmdq_buff.gce_handle, ret, gce_idx);
 	mutex_unlock(&vcu->gce_cmds_mutex[codec_type]);
 
+	/* Completion can run before the asynchronous submit returns. */
+	atomic_inc(&vcu->gce_info[gce_idx].flush_pending);
 	/* flush cmd async */
 	ret = cmdq_pkt_flush_threaded(pkt_ptr,
 		vcu_gce_flush_callback, (void *)&vcu_ptr->gce_info[gce_idx].buff[gce_order]);
 
 	if (ret < 0) {
+		struct cmdq_cb_data failed = {
+			.data = &vcu->gce_info[gce_idx].buff[gce_order],
+			.err = ret,
+		};
+
 		pr_info("[VCU] cmdq flush fail pkt %p\n", pkt_ptr);
-		vcu_gce_release_used_pages(&vcu->gce_info[gce_idx].used_pages[gce_order]);
-		up(&vcu_ptr->gce_info[gce_idx].buff_sem[gce_order]);
-	} else
-		atomic_inc(&vcu_ptr->gce_info[gce_idx].flush_pending);
+		vcu_gce_flush_callback(failed);
+	}
 	time_check_end(100, strlen(vcodec_param_string));
 
 	return ret;
