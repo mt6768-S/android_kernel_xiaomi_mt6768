@@ -395,9 +395,9 @@ static int disp_aal_init(enum DISP_MODULE_ENUM module, int width, int height,
 		DISP_REG_MASK(cmdq, DISP_AAL_CFG + aal_get_offset(module),
 		    0x3 << 1, (0x3 << 1) | 0x1);
 	} else {
-		/* Disable AAL histogram, engine */
+		/* Bypass AAL with histogram and engine disabled. */
 		DISP_REG_MASK(cmdq, DISP_AAL_CFG + aal_get_offset(module),
-		    0x0 << 1, (0x3 << 1) | 0x1);
+		    0x1, (0x3 << 1) | 0x1);
 	}
 
 #if defined(CONFIG_MACH_MT6757) || defined(CONFIG_MACH_KIBOPLUS)
@@ -1702,6 +1702,10 @@ int disp_aal_set_param(struct DISP_AAL_PARAM __user *param,
 {
 	int ret = -EFAULT;
 	int backlight_value = 0;
+
+	/* Match INIT_REG: unsupported AAL must not program the backlight. */
+	if (!disp_aal_is_support())
+		return ret;
 
 	/* Not need to protect g_aal_param, */
 	/* since only AALService can set AAL parameters. */
