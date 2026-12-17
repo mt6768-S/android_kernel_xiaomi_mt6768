@@ -927,6 +927,10 @@ static int disp_ccorr_set_coef
 		sizeof(struct DISP_CCORR_COEF_T)) != 0) {
 		ret = -EFAULT;
 		kfree(ccorr);
+	} else if (!memchr_inv(ccorr->coef, 0, sizeof(ccorr->coef))) {
+		/* an all-zero matrix only blanks the panel */
+		CCORR_ERR("ignore all-zero matrix\n");
+		kfree(ccorr);
 	} else {
 		id = ccorr->hw_id;
 		if (id < DISP_CCORR_TOTAL) {
