@@ -23,6 +23,7 @@
 #include <linux/io.h>
 #include <linux/init.h>
 #include <linux/timer.h>
+#include <linux/mutex.h>
 #include "aw87xxx.h"
 #include "aw87xxx_device.h"
 #include "aw87xxx_log.h"
@@ -202,6 +203,7 @@ static int aw87xxx_dev_reg_update(struct aw_device *aw_dev,
 {
 	int i = 0;
 	int ret = -1;
+	uint8_t reg_val = 0;
 
 	if (profile_data == NULL)
 		return -EINVAL;
@@ -223,8 +225,13 @@ static int aw87xxx_dev_reg_update(struct aw_device *aw_dev,
 			continue;
 		}
 
+		reg_val = profile_data->data[i + 1];
+		if (aw_dev->chipid == AW_DEV_CHIPID_5A &&
+		    profile_data->data[i] == AW87XXX_PID_5A_REG_BATSAFE_REG)
+			reg_val |= AW87XXX_PID_5A_REG_EN_BAT_SFGD_ENABLE_VALUE;
+
 		ret = aw87xxx_dev_i2c_write_byte(aw_dev, profile_data->data[i],
-				profile_data->data[i + 1]);
+				reg_val);
 		if (ret < 0)
 			return ret;
 	}
@@ -303,7 +310,8 @@ static bool aw87xxx_dev_gpio_is_valid(struct aw_device *aw_dev)
 		return false;
 }
 
-static unsigned int g_reg_update_cnt = 0;
+static unsigned int g_reg_update_cnt;
+static DEFINE_MUTEX(aw87xxx_hw_pwr_lock);
 
 void aw87xxx_dev_hw_pwr_ctrl(struct aw_device *aw_dev, bool enable)
 {
@@ -311,6 +319,12 @@ void aw87xxx_dev_hw_pwr_ctrl(struct aw_device *aw_dev, bool enable)
 		AW_DEV_LOGD(aw_dev->dev, "product not have reset-pin,hardware pwd control invalid");
 		return;
 	}
+	/* Count powered devices, not calls: both PAs can share reset. */
+	mutex_lock(&aw87xxx_hw_pwr_lock);
+	if ((enable && aw_dev->hwen_status == AW_DEV_HWEN_ON) ||
+	    (!enable && aw_dev->hwen_status == AW_DEV_HWEN_OFF))
+		goto unlock;
+
 	if (enable) {
 		g_reg_update_cnt++;
 		if (g_reg_update_cnt == 1) {
@@ -335,6 +349,8 @@ void aw87xxx_dev_hw_pwr_ctrl(struct aw_device *aw_dev, bool enable)
 		aw_dev->hwen_status = AW_DEV_HWEN_OFF;
 		AW_DEV_LOGI(aw_dev->dev, "hw power off (refcnt: %d)", g_reg_update_cnt);
 	}
+unlock:
+	mutex_unlock(&aw87xxx_hw_pwr_lock);
 }
 
 static int aw87xxx_dev_mute_ctrl(struct aw_device *aw_dev, bool enable)
